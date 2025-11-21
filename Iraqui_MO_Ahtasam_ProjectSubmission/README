@@ -1,0 +1,421 @@
+# AWS Bedrock Knowledge Base with Aurora Serverless - Project Documentation
+
+## 📚 Project Overview
+
+This project demonstrates building a **Retrieval-Augmented Generation (RAG)** system using:
+- **AWS Bedrock** - Foundation models for AI/LLM
+- **Aurora PostgreSQL Serverless** - Vector database with pgvector
+- **Amazon S3** - Document storage
+- **Terraform** - Infrastructure as Code
+- **Python** - Integration layer
+- **Streamlit** - User interface
+
+The final application is an intelligent chatbot that answers questions based on uploaded documents, combining the power of large language models with your custom knowledge base.
+
+---
+
+## 🏗️ Project Architecture
+
+```
+┌─────────────────┐
+│   User Query    │
+│  (Streamlit)    │
+└────────┬────────┘
+         │
+         ▼
+┌─────────────────────────────┐
+│   Bedrock Knowledge Base    │
+│  (Query + Retrieve)         │
+└────────┬────────┬───────────┘
+         │        │
+         ▼        ▼
+┌──────────────┐  ┌──────────────────┐
+│ Aurora DB    │  │ Titan Embeddings │
+│ (Vectors)    │  │ (Query & Store)  │
+└──────────────┘  └──────────────────┘
+         ▲
+         │
+┌────────┴────────┐
+│   S3 Bucket     │
+│ (Documents)     │
+└─────────────────┘
+```
+
+---
+
+## 📋 Prerequisites
+
+Before starting, ensure you have:
+
+- **AWS Account** with appropriate permissions
+- **Terraform** v0.12+ installed
+- **Python** 3.10+ installed
+- **AWS CLI** configured with credentials
+- **pgvector** extension enabled in Aurora
+
+### Required AWS Services Access
+- Amazon Bedrock (with model access requests approved)
+- Amazon RDS (Aurora PostgreSQL)
+- Amazon S3
+- AWS Secrets Manager
+- Amazon CloudWatch (for logging)
+
+---
+
+## 🚀 Project Setup & Deployment
+
+### Step 1: Clone and Navigate
+
+```bash
+git clone <repository-url>
+cd cd13926-Building-Generative-AI-Applications-with-Amazon-Bedrock-and-Python-project-solution
+```
+
+### Step 2: Deploy Stack 1 (Infrastructure)
+
+```bash
+cd stack1
+terraform init
+terraform plan
+terraform apply
+# Type 'yes' to confirm
+```
+
+**Resources Created:**
+- VPC with public/private subnets
+- Aurora PostgreSQL Serverless cluster
+- S3 bucket for documents
+- Security groups and IAM roles
+- Secrets Manager for database credentials
+
+**Save outputs:**
+```bash
+terraform output > ../stack1_outputs.txt
+```
+
+### Step 3: Setup Aurora Database
+
+Connect to Aurora using Query Editor and run:
+
+```sql
+-- Enable pgvector extension
+CREATE EXTENSION IF NOT EXISTS vector;
+
+-- Create schema
+CREATE SCHEMA IF NOT EXISTS bedrock_integration;
+
+-- Create vector storage table
+CREATE TABLE IF NOT EXISTS bedrock_integration.bedrock_kb (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    embedding vector(1536),
+    chunks text,
+    metadata json
+);
+
+-- Create HNSW index for vector similarity
+CREATE INDEX bedrock_kb_embedding_idx 
+ON bedrock_integration.bedrock_kb 
+USING hnsw (embedding vector_cosine_ops);
+
+-- Create GIN index for text search
+CREATE INDEX bedrock_kb_chunks_idx 
+ON bedrock_integration.bedrock_kb 
+USING gin (to_tsvector('english', chunks));
+```
+
+### Step 4: Request Bedrock Model Access
+
+1. Go to AWS Console → Amazon Bedrock
+2. Click "Model access" in left sidebar
+3. Request access to:
+   - **Amazon Titan Embeddings G1 - Text** (required)
+   - **Anthropic Claude v2 or Claude 3 Sonnet** (required)
+4. Wait for approval (usually instant)
+
+### Step 5: Deploy Stack 2 (Knowledge Base)
+
+Update `stack2/main.tf` with Stack 1 outputs, then:
+
+```bash
+cd ../stack2
+terraform init
+terraform plan
+terraform apply
+# Type 'yes' to confirm
+```
+
+**Resources Created:**
+- Bedrock Knowledge Base
+- IAM roles and policies
+- S3 data source
+- Aurora vector store integration
+
+**Save outputs:**
+```bash
+terraform output > ../stack2_outputs.txt
+```
+
+### Step 6: Upload Documents
+
+Place your PDF documents in `spec-sheets/` folder, then:
+
+```bash
+python scripts/upload_to_s3.py
+```
+
+### Step 7: Sync Knowledge Base
+
+1. Go to AWS Console → Amazon Bedrock → Knowledge bases
+2. Click on your knowledge base
+3. In "Data source" section, click "Sync"
+4. Wait 2-10 minutes for synchronization to complete
+
+### Step 8: Run Streamlit Application
+
+```bash
+pip install -r requirements.txt
+streamlit run app.py
+```
+
+The application will open in your browser at `http://localhost:8501`
+
+---
+
+## 📁 Project Structure
+
+```
+project-root/
+├── stack1/                          # Infrastructure (VPC, Aurora, S3)
+│   ├── main.tf
+│   ├── variables.tf
+│   └── outputs.tf
+├── stack2/                          # Knowledge Base
+│   ├── main.tf
+│   ├── variables.tf
+│   └── outputs.tf
+├── modules/
+│   ├── aurora_serverless/          # Database module
+│   │   ├── main.tf
+│   │   ├── variables.tf
+│   │   └── outputs.tf
+│   └── bedrock_kb/                 # Knowledge Base module
+│       ├── main.tf
+│       ├── variables.tf
+│       └── outputs.tf
+├── scripts/
+│   ├── aurora_sql.sql              # Database setup SQL
+│   ├── upload_to_s3.py            # Document upload script
+│   └── bedrock_utils.py           # Bedrock integration functions
+├── app.py                          # Streamlit chatbot interface
+├── spec-sheets/                    # Your PDF documents
+├── requirements.txt                # Python dependencies
+└── README.md                       # This file
+```
+
+---
+
+## 🔧 Core Functions
+
+### `query_knowledge_base(query, knowledge_base_id, model_arn)`
+
+Queries the Bedrock Knowledge Base and retrieves relevant information from indexed documents.
+
+**Parameters:**
+- `query` (str): User's question
+- `knowledge_base_id` (str): Your Knowledge Base ID
+- `model_arn` (str): Foundation model ARN
+
+**Returns:** Response with generated text and source citations
+
+### `generate_response(prompt, model_id, temperature, top_p)`
+
+Generates responses using Bedrock foundation models.
+
+**Parameters:**
+- `prompt` (str): The prompt to send to the model
+- `model_id` (str): Model identifier (default: Claude v2)
+- `temperature` (float): 0-1, controls randomness (default: 0.7)
+- `top_p` (float): 0-1, controls diversity (default: 0.9)
+
+**Returns:** Generated text response
+
+### `valid_prompt(user_input)`
+
+Validates and categorizes user prompts for safety and relevance.
+
+**Categories:**
+- `technical` - Technical/programming questions
+- `informational` - General knowledge questions
+- `creative` - Creative content requests
+- `machine_specs` - Machine specification queries
+- `harmful` - Blocked (safety filter)
+
+**Returns:** Dictionary with validation status and category
+
+---
+
+## 📊 Key Configuration Parameters
+
+### Temperature and Top_P
+
+These parameters control model behavior:
+
+| Parameter | Range | Effect | Recommended |
+|-----------|-------|--------|-------------|
+| Temperature | 0.0 - 1.0 | Randomness/creativity | 0.7 (balanced) |
+| Top_P | 0.0 - 1.0 | Diversity/focus | 0.9 (coherent) |
+
+**For this project:**
+- Technical queries: Temperature=0.3, Top_P=0.7 (factual)
+- General queries: Temperature=0.7, Top_P=0.9 (balanced)
+- Creative queries: Temperature=0.9, Top_P=0.95 (creative)
+
+---
+
+## 🧪 Testing
+
+### Test the Knowledge Base
+
+```bash
+# Interactive testing in Streamlit app
+streamlit run app.py
+
+# Then ask questions about your documents
+```
+
+### Test Python Functions Directly
+
+```python
+from bedrock_utils import query_knowledge_base, valid_prompt, generate_response
+
+# Test prompt validation
+result = valid_prompt("What are machine specifications?")
+print(result)
+
+# Test Knowledge Base query
+response = query_knowledge_base(
+    "What are the specifications?",
+    knowledge_base_id="YOUR_KB_ID",
+    model_arn="arn:aws:bedrock:us-west-2::foundation-model/anthropic.claude-v2"
+)
+print(response)
+```
+
+---
+
+## 🔐 Security Best Practices
+
+1. **IAM Roles** - Least privilege access for all services
+2. **Secrets Manager** - Database credentials stored securely
+3. **VPC** - Private subnets for database
+4. **Encryption** - RDS encryption enabled
+5. **Validation** - Input validation for all user prompts
+6. **Filtering** - Prompt validation to prevent harmful content
+
+---
+
+## 💰 Cost Estimation
+
+**Approximate monthly costs (minimal usage):**
+- **Aurora Serverless**: $0.06-0.30/hour = $43-219/month
+- **Bedrock API calls**: $0.01-0.03 per request
+- **S3 storage**: $0.023 per GB stored
+- **Secrets Manager**: $0.40/month
+- **Data transfer**: Varies with usage
+
+**Total estimate for testing: $50-100/month**
+
+To reduce costs:
+- Use Aurora Serverless v2 (scales to 0)
+- Limit API calls during development
+- Delete resources when not in use
+
+---
+
+## 🛠️ Troubleshooting
+
+### Issue: "Bedrock model access denied"
+**Solution:** Request model access in Bedrock console
+
+### Issue: "Database table not found"
+**Solution:** Run Aurora SQL setup script in Query Editor
+
+### Issue: "HNSW index not supported"
+**Solution:** Ensure Aurora PostgreSQL 15.4+, pgvector 0.5.0+
+
+### Issue: "Sync failed"
+**Solution:** Check S3 bucket has documents, verify IAM permissions
+
+### Issue: "Knowledge Base returns empty results"
+**Solution:** Ensure sync completed, documents are indexed, wait for embeddings generation
+
+---
+
+## 📚 Additional Resources
+
+- [AWS Bedrock Documentation](https://docs.aws.amazon.com/bedrock/)
+- [Aurora PostgreSQL Docs](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/)
+- [pgvector GitHub](https://github.com/pgvector/pgvector)
+- [Terraform AWS Provider](https://registry.terraform.io/providers/hashicorp/aws/latest/docs)
+
+---
+
+## 🎓 Learning Outcomes
+
+After completing this project, you will understand:
+
+✅ Infrastructure as Code with Terraform  
+✅ Vector databases and embeddings  
+✅ Retrieval-Augmented Generation (RAG)  
+✅ Foundation models and their parameters  
+✅ AWS service integration  
+✅ Document ingestion and indexing  
+✅ Prompt engineering and validation  
+✅ Building intelligent chatbots  
+
+---
+
+## 📝 Project Submission
+
+Required files:
+- Screenshots folder with deployment proof
+- All Terraform and Python code files
+- temperature_top_p_explanation.pdf
+- This README.md
+
+Zip file naming: `LastName_FirstName_ProjectSubmission.zip`
+
+---
+
+## 👨‍💻 Author Notes
+
+This project demonstrates a complete end-to-end RAG system. The combination of Bedrock's powerful models with Aurora's vector storage capabilities creates a production-ready knowledge base that can answer complex questions based on your custom documentation.
+
+Key improvements for production:
+- Add comprehensive logging
+- Implement caching for frequent queries
+- Add user authentication
+- Monitor API costs
+- Set up automated backups
+- Implement rate limiting
+
+---
+
+## 📞 Support
+
+For issues or questions:
+1. Check troubleshooting section above
+2. Review AWS documentation
+3. Check CloudWatch logs
+4. Verify Terraform state files
+
+---
+
+## 📄 License
+
+This is an educational project for Udacity AWS course.
+
+---
+
+**Last Updated:** November 21, 2025  
+**Status:** ✅ Complete and tested
